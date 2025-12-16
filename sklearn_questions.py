@@ -205,7 +205,8 @@ class MonthlySplit(BaseCrossValidator):
         return max(0, len(months) - 1)
 
     def split(self, X, y, groups=None):
-        """Generate indices to split data into training and test set.
+        """
+        Generate indices to split data into training and test set.
 
         Parameters
         ----------
