@@ -48,6 +48,7 @@ from sklearn.metrics.pairwise import pairwise_distances
 
 to compute distances between 2 sets of samples.
 """
+
 import numpy as np
 import pandas as pd
 
@@ -59,6 +60,7 @@ from sklearn.model_selection import BaseCrossValidator
 from sklearn.utils.validation import check_is_fitted
 from sklearn.utils.validation import validate_data
 from sklearn.metrics.pairwise import pairwise_distances
+from sklearn.utils.multiclass import check_classification_targets
 
 
 class KNearestNeighbors(ClassifierMixin, BaseEstimator):
@@ -82,6 +84,16 @@ class KNearestNeighbors(ClassifierMixin, BaseEstimator):
         self : instance of KNearestNeighbors
             The current instance of the classifier
         """
+        X, y = validate_data(self, X, y, ensure_2d=True, reset=True)
+
+        check_classification_targets(y)
+
+        self.X_ = X
+        self.y_ = y
+
+        self.n_features_in_ = X.shape[1]
+        self.classes_ = np.unique(y)
+
         return self
 
     def predict(self, X):
@@ -97,7 +109,28 @@ class KNearestNeighbors(ClassifierMixin, BaseEstimator):
         y : ndarray, shape (n_test_samples,)
             Predicted class labels for each test data sample.
         """
-        y_pred = np.zeros(X.shape[0])
+        check_is_fitted(self, ["X_", "y_", "n_features_in_", "classes_"])
+        X = validate_data(self, X, ensure_2d=True, reset=False)
+
+        distances = pairwise_distances(X, self.X_, metric="euclidean")
+        nearest_indices = np.argsort(distances, axis=1)[:, : self.n_neighbors]
+
+        neighbors_classes = self.y_[nearest_indices]
+
+        if self.n_neighbors == 1:
+            y_pred = neighbors_classes.ravel()
+        else:
+            y_pred = np.zeros(X.shape[0], dtype=self.classes_.dtype)
+            for i in range(X.shape[0]):
+                # Handle tie-breaking by using the first class in case of ties
+                unique_classes, counts = np.unique(
+                    neighbors_classes[i], return_counts=True
+                )
+                max_count_indices = np.where(counts == counts.max())[
+                    0
+                ]  # In case of tie, choose the first one (or could use random)
+                y_pred[i] = unique_classes[max_count_indices[0]]
+
         return y_pred
 
     def score(self, X, y):
@@ -115,7 +148,8 @@ class KNearestNeighbors(ClassifierMixin, BaseEstimator):
         score : float
             Accuracy of the model computed for the (X, y) pairs.
         """
-        return 0.
+        score = np.mean(self.predict(X) == y)
+        return score
 
 
 class MonthlySplit(BaseCrossValidator):
@@ -134,7 +168,7 @@ class MonthlySplit(BaseCrossValidator):
         To use the index as column just set `time_col` to `'index'`.
     """
 
-    def __init__(self, time_col='index'):  # noqa: D107
+    def __init__(self, time_col="index"):  # noqa: D107
         self.time_col = time_col
 
     def get_n_splits(self, X, y=None, groups=None):
@@ -155,7 +189,20 @@ class MonthlySplit(BaseCrossValidator):
         n_splits : int
             The number of splits.
         """
-        return 0
+        if self.time_col == "index":
+            time_data = pd.Series(X.index)
+
+        else:
+            time_data = pd.Series(X[self.time_col])
+
+        if not pd.api.types.is_datetime64_any_dtype(time_data):
+            raise ValueError(
+                f"The column '{self.time_col}' must be of " "datetime type."
+            )
+
+        months = time_data.dt.to_period("M").unique()
+
+        return max(0, len(months) - 1)
 
     def split(self, X, y, groups=None):
         """Generate indices to split data into training and test set.
@@ -180,9 +227,25 @@ class MonthlySplit(BaseCrossValidator):
 
         n_samples = X.shape[0]
         n_splits = self.get_n_splits(X, y, groups)
-        for i in range(n_splits):
-            idx_train = range(n_samples)
-            idx_test = range(n_samples)
-            yield (
-                idx_train, idx_test
+
+        if self.time_col == "index":
+            time_data = pd.Series(X.index, index=range(n_samples))
+
+        else:
+            time_data = pd.Series(X[self.time_col])
+
+        if not pd.api.types.is_datetime64_any_dtype(time_data):
+            raise ValueError(
+                f"The column '{self.time_col}' must be of " "datetime type."
             )
+
+        months = sorted(time_data.dt.to_period("M").unique())
+
+        print(months)
+        print(months[0])
+
+        for i in range(n_splits):
+            idx_train = time_data.dt.to_period("M") == months[i]
+            idx_test = time_data.dt.to_period("M") == months[i + 1]
+
+            yield (np.where(idx_train)[0], np.where(idx_test)[0])
